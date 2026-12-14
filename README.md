@@ -1,0 +1,271 @@
+> 📊 **free trading signals — daily picks** · [daily picks](https://194-242-56-10.sslip.io/m/gh)
+
+# AI Trading Petrunko
+
+**Real-time crypto + tradfi market intelligence dashboard** — a cyberpunk HUD with a fluid grid (4 adaptive modes: XL/L/M/S), where a "neurosphere" hunts down historical market analogs and live **bull (green) and bear (red) agents** visualize the tug-of-war between the two sides based on real model probabilities. **Multi-asset (spec §C):** crypto (spot) + stocks/metals/energy/ETF (Binance USDⓈ-M perpetuals ↔ Bybit linear) with capabilities, a session calendar, and deep history from Yahoo adjusted close.
+
+> ⚠️ **Educational project. Not investment advice. Trading crypto carries a high risk of losing your funds.** A forecast is a probability, not knowledge of the future.
+
+---
+
+## Quick start
+
+**Windows (recommended):** double-click **`start.bat`** — it checks Node, installs dependencies (first run), builds the analysis core, brings up the backend on :8787 and the frontend on :3000 in separate minimized windows, and opens `http://localhost:3000`.
+
+**Manually (PowerShell with a restricted execution policy — use `npm.cmd`):**
+
+```bash
+npm.cmd install    # зависимости
+npm.cmd run dev     # бэкенд :8787 + Next.js :3000 (и собирает lib/analyze.mjs)
+```
+
+Open **http://localhost:3000**. **Both** processes are required: the backend (8787) and the web app (3000) — `npm run dev` starts them together, and so does `start.bat`.
+
+Production build:
+
+```bash
+npm.cmd run build   # next build (+ транспиляция ядра анализа)
+npm.cmd start       # next start -p 3000 + backend на 8787
+```
+
+| Service | Port | What it does |
+|---|---|---|
+| Next.js (fr) | 3000 | Dashboard, charts, 3D sphere |
+| Node backend | 8787 | REST `/api/*` + WebSocket `/ws`, exchange proxying, SQLite, analysis worker threads |
+
+---
+
+## Architecture
+
+```
+Браузер (Next.js 14 + TS + Tailwind + Three.js + Lightweight Charts + Framer Motion)
+   │  REST /api/*     WS /ws (tick, klines, depth, events, forecast, backtest)
+   ▼
+Backend (Node, ws, node:sqlite)  ── «мозг» в worker_threads (не блокирует UI)
+   │  публичные API, без ключей
+   ├── Binance spot: REST + WS (kline / trade / depth)              ← крипто 24/7
+   ├── Binance USDⓈ-M futures (fapi): WS trade+depth, klines,
+   │    fundingRate, openInterestHist, exchangeInfo                 ← акции/металлы/нефть
+   ├── Bybit v5 spot + linear WS/REST (kline, publicTrade, orderbook,
+   │    funding, OI, instruments-info)                               ← микроструктура
+   ├── CoinGecko (глубокая дневная история крипто, ранг монет)
+   ├── Yahoo Finance (v8 chart, adjusted close — 10–25 лет истории tradfi,
+   │    + ^VIX как индекс страха вместо F&G)
+   └── alternative.me (Fear & Greed — только крипто)
+```
+
+* **Universe (§C1):** 68 assets across 5 classes — CRYPTO (BTC ETH SOL BNB XRP DOGE ADA AVAX
+  LINK TRX SUI), STOCKS: 48 (NVDA TSLA AAPL MSFT GOOGL META AMZN ORCL PLTR COIN MSTR TSM
+  KO PEP V MA AMD INTC AVGO QCOM MU TXN NFLX DIS CRM UBER GME AMC JPM GS BAC AXP XOM CVX
+  PFE MRK GILD UNH PG COST WMT HD MCD NKE BA GE T CSCO), METALS (XAU XAG XPT COPPER),
+  ENERGY (WTI BRENT NATGAS), INDICES/ETF (SPY QQQ) — the most popular instruments for
+  trading (Coca-Cola, NVDA, gold, silver, and others).
+  The whitelist is validated against `GET /fapi/v1/exchangeInfo` (`underlyingType`:
+  EQUITY/COMMODITY/INDEX) and Bybit `instruments-info` once a day (listings change
+  weekly); the UI provides categories, ★ favorites, and a ⌘K/Ctrl+K palette.
+* **Binance ↔ Bybit auto-switching**: a health check every 20 s, with failover when a source goes down,
+  в меню видны `Binance ● / Bybit ●`, латентность и кнопки `BINANCE / BYBIT / АВТО`.
+* **CORS/rate-limit**: браузер не ходит в биржи напрямую — всё через прокси-сервер с кешем.
+* **Хранение**: SQLite (встроенный `node:sqlite`, без нативных зависимостей): свечи 1m/5m/1h/1d,
+  `yahoo_daily` (tradfi, adjusted close), `cg_daily` (крипто).
+* **Capabilities и сессии (§C4)**: `hasFNG/hasVIX/hasFunding/…`, OPEN/CLOSED по календарю
+  NYSE/NASDAQ (09:30–16:00 Нью-Йорка с праздниками) / фьючерсные будни / 24/7; панели без
+  возможности скрываются; для tradfi вместо F&G — VIX.
+* **TradingView не парсится**: только официальный виджет Advanced Chart (символ из
+  `caps.tvSymbol`: `BINANCE:BTCUSDT`, `NASDAQ:NVDA`, `OANDA:XAUUSD`…) и open-source
+  Lightweight Charts для собственных графиков.
+
+---
+
+## «Мозг»: как считается прогноз
+
+1. **Окно** 336 часовых свечей (14 дней) для крипто / 90 дневных (tradfi) → лог-возвраты («форма кривой», не доллары).
+2. **Поиск аналогов по всей истории**: дешёвая косинусная/Пирсон-фильтрация → уточнение **DTW**
+   (динамическое выравнивание времени) → топ-50 без пересечения с текущим окном.
+3. **Исходы**: для каждого аналога доходность через 1д / 7д / 30д (для tradfi — 1/5/21
+   **торговый день**, §C3); P(up) — взвешенная доля
+   «вверх» (вес = схожесть³, FLAT-зона ±0.5%·√(д/7)).
+4. **Ансамбль**: аналоги 50% + техника (RSI/MACD/Bollinger/EMA) 20% + микроструктура
+   (дисбаланс стакана, funding, ΔOI; у tradfi funding нормируется робаст-оценкой на
+   медиану своего класса) 20% + режим рынка 10% (вола `daysPerYear` 365/252). Панель «Почему такой прогноз» показывает
+   веса и голоса каждого компонента.
+5. **Расчёт в worker-потоках** (по ТЗ): выбранный актив — каждые ~60 с, остальные —
+   round-robin раз в 15 минут (§C5); walk-forward бэктест — фоном.
+6. **Текст-вывод собирается шаблоном только из посчитанных чисел** — ничего не «выдумывается».
+
+### Честность (обязательно прочитать)
+
+* Бэктест — walk-forward за **последние 2 года**: 52 сигнала, горизонт 7 дней (tradfi —
+  5 торговых дней), окно 336 свечей (tradfi — 90 дневных).
+  Показываются: hit rate по всем сигналам, по «уверенным» (порог 15%), база «всегда вверх»,
+  покрытие, калибровка (обещано → сбылось) и кривые «стратегия vs hold».
+* **Порог/окно подобраны на валидационной выборке — оценка может быть оптимистичной** (об этом прямо
+  написано в панели бэктеста).
+* Микроструктуры в истории не существует — её вес в бэктесте честно перераспределён.
+* При разногласии аналогов уверенность низкая, ядро сферы тускнеет, зажигается **NO CLEAR EDGE**.
+* **Tradfi (§D честность):** исход акций часто определяют отчёты и новости, которых форма
+  графика не видит; гэпы выходных/праздников — не ошибка модели. Плашка есть в бэктесте и футере.
+
+---
+
+## Дашборд: что на экране (текучая сетка, 4 режима XL/L/M/S — ровно один экран на десктопе)
+
+**Верх:** TopBar со **заголовком** «AI TRADING PETRUNKO» + подзаголовком (перенесены из
+тела страницы — экономим ~100px под панели), меню (Дашборд · Рынки · Прогнозы · История ·
+Аналоги · Бэктест · **AI** · О проекте), **выбор пары — выпадающее меню справа** (триггер
+`[▪ тикер цена P↑ ▾]` → категории ★/КРИПТО/АКЦИИ/МЕТАЛИ/ЕНЕРГІЯ/ІНДЕКСИ-ETF + список пар +
+★-избранное, палитра ⌘K/Ctrl+K), **LIVE-индикатор: зелёный при подключённом WS, красный
+только при разрыве**, часы UTC, задержка, переключатель источника. Порядок крипто —
+живой ранг капитализации (CoinGecko), фолбэк `BTC ETH SOL BNB XRP DOGE ADA AVAX LINK TRX SUI`.
+**Статус сессии (§C4):** бейдж OPEN/CLOSED/24/7 в ленте цены. Бегущая строка ticker внизу.
+Скролл починен: `overflow-x: hidden` только на `html`, `body { overflow-x: clip }` —
+`clip` обрезает выступы, не создавая скролл-бокс, из-за которого «съедалось» колесо.
+
+**Верхний ряд:** PRICE/SPOT (механический roll + вспышка 300 мс, ≥1 тик/с), LIVE CANDLES
+(lightweight-charts, 1m/5m/1h/1d, дышащая последняя свеча), ORDER BOOK (горка bid/ask, пульсирующие
+стенки, дисбаланс), FEAR & GREED (стрелка + мини-толпа) — **для tradfi вместо F&G индекс
+VIX** (тот же гейдж, `100 − перцентиль`, сырой уровень в подписи).
+
+**Центр:** NEURAL SPHERE (Three.js: поле точек, 50 точек-аналогов тянутся к полюсам UP/DOWN,
+спицы = схожесть, ядро пульсирует 1 Гц и меняет цвет/яркость от вероятности и уверенности,
+гироскопические кольца, частицы-всплески от сделок, параллакс мыши, тултип аналога).
+**Агенты-команды** поверх сферы (живые):
+
+* 🟢 **BULL-АГЕНТЫ** — зелёные блобы, число ∝ P(UP); 🔴 **BEAR-АГЕНТЫ** — красные, число ∝ P(DOWN);
+* **гуляют** по полю (плавные патрульные зоны сверху/снизу), дышат, моргают в разном ритме;
+* **смотрят каждый своё**: на собеседника по кабелю, на свой радар, каждый третий — за курсором,
+  остальные — в своё направление (эскадрильи смотрят «в разные окна»);
+* **кабели связи**: бегущий штрих (team — циан, cross — белый/красный-зелёный узлы) соединяют
+  пары агентов, во время разговора кабель становится толще и быстрее;
+* **разговор**: у обоих участников расходятся **sonar-пинги** — три волны цвета стороны
+  (зелёный/красный, `sonarPing 1.7s`, как вспышка аплинка) + реплики-«пузыри» — всегда с
+  реальными цифрами прогноза (`P↑ 62% — входим?`, `контр-аналог Sep 2019`, `funding 0.0033%`);
+* **анализ**: над головой крутится радар-скоп с лучом и меткой (`⌁ корреляция 67%`);
+* всплески трейдов/стенок → команды подпрыгивают; всё уважает ЭКО-РЕЖИМ/prefers-reduced-motion.
+
+Слева метрики-карты (вероятность, уверенность, RSI, MACD, волатильность, funding) со спарклайнами,
+справа LIVE FEED (типографский эффект). Низ: ANALOG TIMELINE (клик по месяцу → наложение
+«тогда/сейчас/что было дальше», лениво одним запросом), FORECAST FAN (веер траекторий + зоны 50/90%,
+шум Перлина), EXECUTION TAPE.
+
+**Вкладки:** Рынки (свечи + официальный TradingView + таблица), Прогнозы (split + веса ансамбля +
+ожидания по горизонтам + веер), История (1ч/1д/вся через CoinGecko), Аналоги (топ-50 с исходами),
+Бэктест (калибровка, интервалы, equity), О проекте (метод, источники, статус стыка).
+
+**Доступность/производительность:** `prefers-reduced-motion` + кнопка **ЭКО-РЕЖИМ** (выключает
+непрерывные анимации глаз/прыжков/веера, ограничивает DPR), requestAnimationFrame, transform/opacity,
+WebGL-сфера на GPU, автопереподключение WS с backoff, замер RTT (ping/pong).
+
+**Адаптив (4 режима, `lib/layout.config.ts` + CSS-медиазапросы, синхронно):**
+**XL** ≥1500px и ш/в ≥1.45 — полная орбита с лучами; **L** 1100–1499 — компактная орбита;
+**M** 700–1099 **или портрет** — шар сверху, сетка 2 колонки; **S** <700 — колонка 9:16,
+меню отдельной строкой, AI Metrics — карусель scroll-snap. При нехватке высоты страница
+прокручивается, а не сжимается (`min-height: 720px`), панели не выходят за экран
+(кламп орбиты до соседа + отступы `margin: 10u 16u`).
+
+---
+
+## API бэкенда
+
+| Endpoint | Описание |
+|---|---|
+| `GET /api/status` | здоровье источников, статистика, счётчики истории, FNG, VIX, ранг |
+| `GET /api/assets` | вселенная §C1/C4: capabilities + сессия (OPEN/CLOSED) + venue |
+| `GET /api/candles?symbol=BTC&tf=1h` | свечи из SQLite |
+| `GET /api/history?q=1d\|deep` | дневная / глубокая история (крипто: биржа+CoinGecko, tradfi: Yahoo adjusted) |
+| `GET /api/forecast?symbol=BTC` | прогноз + краткие аналоги + `cal` (calendar/trading) |
+| `GET /api/analogs?symbol=BTC` / `&at=<ts>` | топ-аналоги / сегменты для наложения (~8 КБ) |
+| `GET /api/forecast-fan?symbol=BTC` | квантили, бины, хвост цены для веера |
+| `GET /api/backtest?symbol=BTC&full=1` | бэктест + калибровка + серия; `&all=1` → все готовые brief'ы разом (таблица сравнения категории) |
+| `GET /api/depth` · `/api/source?s=binance\|bybit\|auto` · `/api/event-log` · `/api/fng` · `/api/vix` | стакан / источник / лента / F&G / VIX |
+| `GET /api/ai/fav?ids=BTC,NVDA` | часовые AI-снапшоты только по избранным (§C5) |
+| `WS /ws` | `sub/unsub/ping` → `hello, klines, m1, depth, depth-lite, tick, health, event, forecast, backtest, fng, vix, rank` |
+
+**Никаких API-ключей в клиентском коде нет и быть не должно.**
+
+---
+
+## Критерии готовности (сверка с ТЗ)
+
+1. ✅ живая цена BTC обновляется минимум раз в секунду (WS `tick` троттлинг 1 Гц);
+2. ✅ сфера вращается (0.05 об/с), реагирует на мышь, показывает UP/DOWN/FLAT с процентами;
+3. ✅ поиск аналогов возвращает 50 периодов с датами и схожестью (≥10 по ТЗ);
+4. ✅ бэктест показывает точность + калибровку за 2 года;
+5. ✅ переключение Binance/Bybit/Auto работает (health + failover);
+6. ✅ страница прокручивается, панели не обрезаны и не вылетают за экран на 10 размерах
+   (проверено автотестом, **полностраничные скриншоты** `fullPage: true` по ТЗ §A);
+7. ✅ дисклеймер «Не является инвестиционной рекомендацией» — в футере и на вкладке «О проекте»;
+8. ✅ **мультиактивность (§C)**: категории/★/⌘K, capabilities (панели скрываются, а не
+   прочеркиваются), VIX вместо F&G для tradfi, статус OPEN/CLOSED, торговые дни для
+   горизонтов, Yahoo adjusted close-история, funding нормируется на медиану класса,
+   прогноз выбранного актива 60 с / остальных 15 мин, снапшоты AI только по избранным;
+9. ✅ **дисклеймер TradFi** в футере для не-крипто активов («цена контракта отличается…»).
+
+---
+
+## Автотесты (`tests/`, Playwright)
+
+| Тест | Что проверяет | Статус |
+|---|---|---|
+| `layout_check.mjs` | 10 размеров (3440×1440 … 390×844): нет гориз. скролла, обрезки, вылета панелей за экран; prio-1 видим; шар круглый; нет pageerror. **Полнэйдж-скриншоты** (`fullPage: true`) → `tests/screens/` | **ALL_OK 10/10** |
+| `overlap_check.mjs` | 5 размеров: попарное наложение 19 карточек >4px = FAIL | **ALL_OK 5/5** |
+| `console.mjs` | чистота консоли (ловит hydration-mismatch / ошибки React) | **CLEAN** |
+| `smoke_multiasset.mjs` | мультиактивность §C: категории, переход в АКЦИИ → NVDA (бейдж сессии + VIX), ⌘K-палитра → XAU; скриншоты `smoke-*.png` | **SMOKE_OK** |
+
+Запуск (сайт поднят на `localhost:3000`):
+
+```bash
+node tests/layout_check.mjs     # env: AI_PROJ=<путь к репо>, SITE (по умолчанию localhost:3000)
+node tests/overlap_check.mjs
+node tests/console.mjs
+node tests/smoke_multiasset.mjs
+```
+
+Тесты ждут **реальную гидрацию** (`data-mode` + canvas сферы + снятый intro), а не фиксированные
+секунды — результат детерминирован и в dev, и в prod.
+
+---
+
+## Структура репозитория
+
+```
+app/                 # Next.js App Router (page, layout, globals.css)
+components/          # Shell (сетка/режимы), Chrome (TopBar/Ticker/категории/★/⌘K/pills),
+                     # Panel, Style (hydration-safe CSS), RollNumber, Orbit (лучи и дуги орбиты),
+                     # FeedPanels (intro + Live Feed), TradingViewWidget, ArcCard
+  panels/            # HeroStrip (цена + статус сессии), PriceSpot, LiveCandles, OrderBook,
+                     # FngGauge (F&G крипто / VIX tradfi), MetricCards, NeuralSphere, Agents,
+                     # AnalogTimeline, ForecastFan, ExecutionTape
+  views/             # Markets, Forecast, History, Analogs, Backtest, Ai, About
+lib/                 # analyze.ts (единое ядро: индикаторы, DTW-поиск, ансамбль, бэктест,
+                     # horizonBars/daysPerYear/tradingCalendar §C3),
+                     # store.tsx (WS/REST-состояние + категории/избранное/assets),
+                     # layout.config.ts (4 режима адаптива), api.ts, types.ts, format.ts,
+                     # i18n.ts (RU/EN/UA)
+server/              # index.mjs (HTTP+WS хаб), universe.mjs (вселенная §C1/C4: whitelist,
+                     # capabilities, календарь сессий, проверка листинга), exchange.mjs
+                     # (spot+futures WS/REST Binance/Bybit, VIX), history.mjs (CoinGecko +
+                     # Yahoo adjusted close), store.mjs, analysis.mjs (пул worker_threads,
+                     # cadence §C5), worker.mjs, accum.mjs (AI-снапшоты по избранным)
+tools/               # build-core.mjs (TS→ESM для сервера), debug-скрипты методологии
+tests/               # layout_check.mjs (10 размеров, fullPage-скриншоты), overlap_check.mjs (наложение),
+                     # console.mjs (чистота консоли), smoke_multiasset.mjs (мультиактивность §C),
+                     # screens/ (скриншоты)
+docs/                # ТЗ.md (ТЗ v3 — актуальное), Exercise.md (исходное ТЗ §A–F),
+                     # DESIGN.md (визуальная система), LOGIC.md (расчёты и API),
+                     # AI_DATA.md (почасовой накопитель)
+data/                # SQLite (создаётся при первом запуске, в git не попадает)
+start.bat            # Windows: install → core build → backend :8787 → frontend :3000
+```
+
+`lib/analyze.ts` — **единственный источник правды**: Next компилирует его как TS, сервер получает
+тот же файл в `lib/analyze.mjs` (генерируется `tools/build-core.mjs` при `predev`/`build`).
+Логика фронта и бэка не расходится.
+
+
+---
+
+### 📡 Daily signals
+
+- free trading signals — daily picks → https://194-242-56-10.sslip.io/m/gh
+- [Get the picks →](https://194-242-56-10.sslip.io/m/gh)
